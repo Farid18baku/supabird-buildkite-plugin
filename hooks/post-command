@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Keep the API key out of the log, also when the agent or a parent shell traces.
+set +x
+set -euo pipefail
+
+API="https://api.supabird.io"
+PREFIX="BUILDKITE_PLUGIN_SUPABIRD"
+
+fail() {
+  echo "SupaBird: $*" >&2
+  exit 1
+}
+
+option() {
+  local name="${PREFIX}_$1"
+  printf '%s' "${!name:-}"
+}
+
+if [[ "${BUILDKITE_COMMAND_EXIT_STATUS:-0}" != "0" ]]; then
+  echo "SupaBird: the command failed, so nothing is sent."
+  exit 0
+fi
+
+command -v curl >/dev/null || fail "curl is not installed on this agent."
+command -v jq >/dev/null || fail "jq is not installed on this agent."
+
+# The note
+text="$(option TEXT)"
+text_file="$(option TEXT_FILE)"
+if [[ -n "$text" && -n "$text_file" ]]; then
+  fail "set 'text' or 'text-file', not both."
+fi
+if [[ -n "$text_file" ]]; then
+  [[ -f "$text_file" ]] || fail "text-file not found: $text_file"
+  text="$(<"$text_file")"
+fi
+[[ "$text" =~ [^[:space:]] ]] || fail "the note is empty. Set 'text' or 'text-file'."
+
+# Draft unless scheduling is turned on
+schedule="$(option SCHEDULE)"
+scheduled_at="$(option SCHEDULED_AT)"
+case "$schedule" in
+  true) ;;
+  "" | false)
+    [[ -z "$scheduled_at" ]] || fail "'scheduled-at' needs 'schedule: true'."
+    ;;
+  *) fail "'schedule' must be true or false." ;;
+esac
+
+networks=()
+i=0
+while :; do
+  value="$(option "NETWORKS_$i")"
+  [[ -n "$value" ]] || break
+  networks+=("$value")
+  i=$((i + 1))
+done
+
+body="$(jq -n --arg text "$text" --arg set "$(option SOCIAL_SET)" \
+  '{text: $text} + (if $set == "" then {} else {social_set: $set} end)')"
+if ((${#networks[@]} > 0)); then
+  list="$(printf '%s\n' "${networks[@]}" | jq -R . | jq -s .)"
+  body="$(jq --argjson networks "$list" '. + {networks: $networks}' <<<"$body")"
+fi
+
+if [[ "$schedule" == "true" ]]; then
+  path="/v1/posts"
+  if [[ -n "$scheduled_at" ]]; then
+    body="$(jq --arg at "$scheduled_at" '. + {scheduled_at: $at}' <<<"$body")"
+  else
+    body="$(jq '. + {next_slot: true}' <<<"$body")"
+  fi
+else
+  path="/v1/drafts"
+fi
+
+# The key: read from the named variable, sent to curl on stdin
+key_env="$(option API_KEY_ENV)"
+key_env="${key_env:-SUPABIRD_API_KEY}"
+# Don't print the value: someone may have pasted the key itself here.
+[[ "$key_env" =~ ^[A-Z_][A-Z0-9_]*$ ]] ||
+  fail "'api-key-env' must be the name of an environment variable (capitals, digits, underscores), not the key."
+key="${!key_env:-}"
+[[ -n "$key" ]] || fail "the environment variable $key_env is empty. Put your SupaBird API key in it."
+[[ "$key" =~ ^[A-Za-z0-9_-]+$ ]] || fail "$key_env does not look like a SupaBird API key."
+
+response="$(mktemp)"
+trap 'rm -f "$response"' EXIT
+
+# request METHOD PATH [JSON]; prints the HTTP status, writes the answer to $response
+request() {
+  local data=()
+  if [[ -n "${3:-}" ]]; then
+    data=(--header "Content-Type: application/json" --data-raw "$3")
+  fi
+  printf 'header = "Authorization: Bearer %s"\n' "$key" |
+    curl --disable --config - --silent --show-error --max-time 60 \
+      --request "$1" ${data[@]+"${data[@]}"} \
+      --output "$response" --write-out '%{http_code}' "$API$2"
+}
+
+field() {
+  jq -r "$1 // empty" "$response" 2>/dev/null || true
+}
+
+api_error() {
+  fail "HTTP $1 $(field .error): $(field .message)"
+}
+
+echo "--- :bird: SupaBird"
+status="$(request POST "$path" "$body")" ||
+  fail "the request did not finish. Check SupaBird before you retry, to avoid a duplicate."
+
+case "$status" in
+  200 | 201) ;;
+  202)
+    job="$(field .job_id)"
+    [[ "$job" =~ ^[A-Za-z0-9_-]+$ ]] || fail "SupaBird answered 202 without a job id."
+    state="running"
+    for _ in $(seq 1 30); do
+      sleep "${SUPABIRD_POLL_SECONDS:-3}"
+      status="$(request GET "/v1/jobs/$job")" || continue
+      [[ "$status" == "200" ]] || api_error "$status"
+      state="$(field .status)"
+      [[ "$state" == "running" ]] || break
+    done
+    [[ "$state" != "failed" ]] || fail "scheduling failed: $(field '.error | if type == "object" then .message else . end')"
+    if [[ "$state" != "completed" ]]; then
+      echo "SupaBird is still scheduling the post (job $job). Check it in SupaBird before you retry."
+      exit 0
+    fi
+    ;;
+  *) api_error "$status" ;;
+esac
+
+id="$(field '.id // .result.id')"
+if [[ "$path" == "/v1/drafts" ]]; then
+  echo "Saved a draft in SupaBird (id ${id:-unknown}). Nothing was published."
+else
+  when="$(field '.scheduled_at // .result.scheduled_at')"
+  echo "Scheduled in SupaBird (id ${id:-unknown}${when:+, at $when})."
+fi
+jq -r '(.warnings // [])[] | "Warning, \(.network): \(.message)"' "$response" 2>/dev/null || true

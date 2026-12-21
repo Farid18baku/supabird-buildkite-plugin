@@ -1,0 +1,10 @@
+services:
+  lint:
+    image: buildkite/plugin-linter
+    command: ["--id", "Farid18baku/supabird"]
+    volumes:
+      - ".:/plugin:ro"
+  tests:
+    image: buildkite/plugin-tester:v4.1.1
+    volumes:
+      - ".:/plugin:ro"

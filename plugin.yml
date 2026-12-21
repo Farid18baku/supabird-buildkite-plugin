@@ -1,0 +1,34 @@
+name: SupaBird
+description: Save a release or build note as a SupaBird social media draft, or schedule it
+author: https://supabird.io
+requirements:
+  - bash
+  - curl
+  - jq
+configuration:
+  properties:
+    text:
+      type: string
+      maxLength: 25000
+    text-file:
+      type: string
+    api-key-env:
+      type: string
+      pattern: '^[A-Z_][A-Z0-9_]*$'
+    schedule:
+      type: boolean
+    scheduled-at:
+      type: string
+    networks:
+      type: array
+      items:
+        type: string
+        enum: [x, linkedin, threads, bluesky, instagram, tiktok, facebook, all]
+      minItems: 1
+      maxItems: 7
+    social-set:
+      type: string
+  oneOf:
+    - required: [text]
+    - required: [text-file]
+  additionalProperties: false
