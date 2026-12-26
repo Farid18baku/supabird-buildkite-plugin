@@ -29,7 +29,7 @@ steps:
 
 ## API key
 
-You need a SupaBird account on the Pro plan or a trial. Create a key in SupaBird under **Profile → API & Apps** and give it to the step as `SUPABIRD_API_KEY`, for example from [Buildkite secrets](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets):
+You need a SupaBird account. SupaBird is a paid app with a free trial; there is no free plan. Create a key in SupaBird under **Profile → API & Apps** and give it to the step as `SUPABIRD_API_KEY`, for example from [Buildkite secrets](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets):
 
 ```yml
 steps:
